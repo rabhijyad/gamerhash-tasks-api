@@ -53,12 +53,26 @@ def _fetch_by_id(task_id):
     return _row_to_dict(row) if row else None
 
 
-def get_all():
+def get_all(limit=None, offset=0):
     _simulate_latency()
     with _lock:
-        cursor = _db.execute("SELECT id, title, completed, tags FROM tasks ORDER BY id")
+        if limit is None:
+            cursor = _db.execute(
+                "SELECT id, title, completed, tags FROM tasks ORDER BY id"
+            )
+        else:
+            cursor = _db.execute(
+                "SELECT id, title, completed, tags FROM tasks ORDER BY id LIMIT ? OFFSET ?",
+                (limit, offset),
+            )
         rows = cursor.fetchall()
     return [_row_to_dict(row) for row in rows]
+
+
+def count_all():
+    with _lock:
+        cursor = _db.execute("SELECT COUNT(*) FROM tasks")
+        return cursor.fetchone()[0]
 
 
 def get_by_id(task_id):
