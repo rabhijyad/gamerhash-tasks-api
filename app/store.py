@@ -5,24 +5,30 @@ small artificial delay on each operation to simulate a real round-trip.
 """
 
 import sqlite3
+import threading
 import time
 
 _db = sqlite3.connect(":memory:", check_same_thread=False)
-_db.execute(
-    """
-    CREATE TABLE tasks (
-        id INTEGER PRIMARY KEY,
-        title TEXT NOT NULL,
-        completed INTEGER NOT NULL DEFAULT 0,
-        tags TEXT NOT NULL DEFAULT ''
-    )
-    """
-)
-_db.execute("INSERT INTO tasks (id, title, completed, tags) VALUES (1, 'Read the task description carefully', 1, '')")
-_db.execute("INSERT INTO tasks (id, title, completed, tags) VALUES (2, 'Find the bugs in Part 1', 0, '')")
-_db.commit()
+_lock = threading.Lock()
 
-_counter = {"next_id": 3}
+with _lock:
+    _db.execute(
+        """
+        CREATE TABLE tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            completed INTEGER NOT NULL DEFAULT 0,
+            tags TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    _db.execute(
+        "INSERT INTO tasks (id, title, completed, tags) VALUES (1, 'Read the task description carefully', 1, '')"
+    )
+    _db.execute(
+        "INSERT INTO tasks (id, title, completed, tags) VALUES (2, 'Find the bugs in Part 1', 0, '')"
+    )
+    _db.commit()
 
 
 def _simulate_latency():
@@ -39,14 +45,7 @@ def _row_to_dict(row):
     }
 
 
-def get_all():
-    _simulate_latency()
-    cursor = _db.execute("SELECT id, title, completed, tags FROM tasks ORDER BY id")
-    return [_row_to_dict(row) for row in cursor.fetchall()]
-
-
-def get_by_id(task_id):
-    _simulate_latency()
+def _fetch_by_id(task_id):
     cursor = _db.execute(
         "SELECT id, title, completed, tags FROM tasks WHERE id = ?", (task_id,)
     )
@@ -54,33 +53,52 @@ def get_by_id(task_id):
     return _row_to_dict(row) if row else None
 
 
+def get_all():
+    _simulate_latency()
+    with _lock:
+        cursor = _db.execute("SELECT id, title, completed, tags FROM tasks ORDER BY id")
+        rows = cursor.fetchall()
+    return [_row_to_dict(row) for row in rows]
+
+
+def get_by_id(task_id):
+    _simulate_latency()
+    with _lock:
+        return _fetch_by_id(task_id)
+
+
 def search_by_title(query):
     _simulate_latency()
-    sql = f"SELECT id, title, completed, tags FROM tasks WHERE title LIKE '%{query}%'"
-    cursor = _db.execute(sql)
-    return [_row_to_dict(row) for row in cursor.fetchall()]
+    escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    pattern = f"%{escaped}%"
+    with _lock:
+        cursor = _db.execute(
+            "SELECT id, title, completed, tags FROM tasks WHERE title LIKE ? ESCAPE '\\' ORDER BY id",
+            (pattern,),
+        )
+        rows = cursor.fetchall()
+    return [_row_to_dict(row) for row in rows]
 
 
-def insert(title, tags=[]):
-    tags.append("new")
+def insert(title, tags=None):
+    task_tags = ["new"] if tags is None else [*tags, "new"]
+    tags_str = ",".join(task_tags)
 
-    task_id = _counter["next_id"]
     _simulate_latency()  # simulates the round-trip to persist the new row
-    _counter["next_id"] = task_id + 1
-
-    tags_str = ",".join(tags)
-    _db.execute(
-        "INSERT INTO tasks (id, title, completed, tags) VALUES (?, ?, 0, ?)",
-        (task_id, title, tags_str),
-    )
-    _db.commit()
-    return get_by_id(task_id)
+    with _lock:
+        cursor = _db.execute(
+            "INSERT INTO tasks (title, completed, tags) VALUES (?, 0, ?)",
+            (title, tags_str),
+        )
+        task_id = cursor.lastrowid
+        _db.commit()
+        return _fetch_by_id(task_id)
 
 
 def update(task_id, changes):
     _simulate_latency()
-    try:
-        task = get_by_id(task_id)
+    with _lock:
+        task = _fetch_by_id(task_id)
         if task is None:
             return None
 
@@ -92,13 +110,12 @@ def update(task_id, changes):
             (title, int(completed), task_id),
         )
         _db.commit()
-        return get_by_id(task_id)
-    except:
-        return None
+        return _fetch_by_id(task_id)
 
 
 def remove(task_id):
     _simulate_latency()
-    cursor = _db.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
-    _db.commit()
-    return cursor.rowcount > 0
+    with _lock:
+        cursor = _db.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        _db.commit()
+        return cursor.rowcount > 0
